@@ -18,7 +18,7 @@ return [
 
     'allowed_origins' => array_values(array_filter(array_map(
         'trim',
-        explode(',', env('CORS_ALLOWED_ORIGINS', 'http://localhost:3000,http://localhost:3001,https://www.torahdiffusion.ci,https://admin.torahdiffusion.ci'))
+        explode(',', env('CORS_ALLOWED_ORIGINS', 'http://localhost:3000,http://localhost:3001,https://www.torahdiffusion.ci,https://backoffice.torahdiffusion.ci'))
     ))),
 
     'allowed_origins_patterns' => [],
