@@ -33,7 +33,8 @@ class PayementController extends Controller
         return match ($request->type) {
             'cart' => [
                 'cart_details' => collect($request->cart ?? [])->map(function ($item) {
-                    $sub = Subsection::find($item['product_id'] ?? null);
+                    $sub = Subsection::with('section.page')->find($item['product_id'] ?? null);
+                    $itemFrom = $item['itemFrom'] ?? null;
 
                     return [
                         'product_id' => (int) ($item['product_id'] ?? 0),
@@ -41,9 +42,9 @@ class PayementController extends Controller
                         'price' => $sub && $sub->prix !== null ? (float) $sub->prix : (float) ($item['price'] ?? 0),
                         'quantity' => (int) ($item['quantity'] ?? 1),
                         'type' => $sub ? $sub->type : ($item['type'] ?? null),
-                        'has_digital_link' => (bool) ($sub && ! empty($sub->link)),
+                        'has_digital_link' => (bool) ($sub && $sub->isDeliverableLibraryResource($itemFrom)),
                         'image' => $item['image'] ?? ($sub && $sub->image ? asset('storage/'.$sub->image) : null),
-                        'itemFrom' => $item['itemFrom'] ?? null,
+                        'itemFrom' => $itemFrom,
                     ];
                 })->values()->all(),
             ],
@@ -360,7 +361,7 @@ class PayementController extends Controller
                     switch ($request->type) {
                         case 'cart':
                             $hasDigitalResources = collect($customFields['cart_details'] ?? [])
-                                ->contains(fn ($item) => ! empty($item['has_digital_link']) || ($item['type'] ?? null) === 'ressource');
+                                ->contains(fn ($item) => ! empty($item['has_digital_link']));
 
                             $order = Order::create([
                                 'reference' => $transaction->reference,

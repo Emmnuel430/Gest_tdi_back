@@ -60,19 +60,35 @@ class SendLibraryResourcesJob implements ShouldQueue
         $resources = [];
 
         foreach ($customFields['cart_details'] ?? [] as $item) {
+            $itemFrom = strtolower(trim((string) ($item['itemFrom'] ?? '')));
+
+            // Un article provenant de la Boutique physique ne doit jamais être envoyé comme ressource numérique
+            if ($itemFrom === 'boutique') {
+                continue;
+            }
+
             if (! empty($item['product_id'])) {
-                $sub = Subsection::find($item['product_id']);
-                if ($sub && ! empty($sub->link)) {
+                $sub = Subsection::with('section.page')->find($item['product_id']);
+                if ($sub && $sub->isDeliverableLibraryResource($itemFrom)) {
+                    $cleanLink = Subsection::normalizeResourceLink($sub->link, $sub->type);
+                    if ($cleanLink !== null) {
+                        $resources[] = [
+                            'title' => $sub->title,
+                            'link' => $cleanLink,
+                        ];
+                    }
+                }
+            } else {
+                $cleanFallbackLink = Subsection::normalizeResourceLink(
+                    $item['link'] ?? null,
+                    $item['type'] ?? 'ressource'
+                );
+                if ($cleanFallbackLink !== null) {
                     $resources[] = [
-                        'title' => $sub->title,
-                        'link' => $sub->link,
+                        'title' => $item['title'] ?? 'Ressource numérique',
+                        'link' => $cleanFallbackLink,
                     ];
                 }
-            } elseif (! empty($item['link'])) {
-                $resources[] = [
-                    'title' => $item['title'] ?? 'Ressource numérique',
-                    'link' => $item['link'],
-                ];
             }
         }
 

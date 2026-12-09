@@ -133,10 +133,15 @@
                                     </thead>
                                     <tbody>
                                         @foreach($custom['cart_details'] as $item)
+                                            @php
+                                                $fromSlug = strtolower(trim((string) ($item['itemFrom'] ?? '')));
+                                                $isLibraryItem = $fromSlug !== 'boutique'
+                                                    && (in_array($fromSlug, ['bibliotheque', 'bibliothèque'], true) || !empty($item['has_digital_link']));
+                                            @endphp
                                             <tr style="border-bottom:1px solid #eee;">
                                                 <td>{{ $item['title'] ?? 'Article' }}</td>
                                                 <td align="center">
-                                                    @if(($item['type'] ?? '') === 'ressource' || ($item['itemFrom'] ?? '') === 'bibliotheque' || !empty($item['has_digital_link']))
+                                                    @if($isLibraryItem)
                                                         <span style="background:#dbeafe; color:#1e40af; padding:2px 8px; border-radius:10px; font-size:12px;">
                                                             📚 Bibliothèque (mail à déclencher)
                                                         </span>

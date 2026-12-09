@@ -413,4 +413,92 @@ class ManualMobileMoneyPaymentTest extends TestCase
         $this->assertEquals(2, $adherent->activeSubscription->fresh()->remaining_months);
         Mail::assertSent(InstallmentPaidMail::class, fn ($m) => $m->hasTo('yoni@example.com'));
     }
+
+    public function test_boutique_items_or_polluted_null_links_are_never_sent_as_library_resources()
+    {
+        Mail::fake();
+
+        $boutiquePage = Page::create(['title' => 'Boutique', 'slug' => 'boutique', 'template' => 'boutique']);
+        $boutiqueSection = Section::create(['page_id' => $boutiquePage->id, 'title' => 'Objets', 'order' => 1]);
+
+        $biblioPage = Page::create(['title' => 'Bibliothèque', 'slug' => 'bibliotheque', 'template' => 'boutique']);
+        $biblioSection = Section::create(['page_id' => $biblioPage->id, 'title' => 'PDFs', 'order' => 1]);
+
+        // 1. Le modèle Subsection rejette automatiquement "null", "undefined" ou un lien sur un type "produit"
+        $productWithFakeNull = Subsection::create([
+            'section_id' => $boutiqueSection->id,
+            'title' => 'Mezouza Argent',
+            'type' => 'produit',
+            'prix' => 8000,
+            'link' => 'null',
+            'order' => 1,
+        ]);
+        $this->assertNull($productWithFakeNull->fresh()->link);
+
+        $productWithAccidentalUrl = Subsection::create([
+            'section_id' => $boutiqueSection->id,
+            'title' => 'Plateau Chabbat',
+            'type' => 'produit',
+            'prix' => 15000,
+            'link' => 'https://drive.torahdiffusion.ci/ne-pas-envoyer.pdf',
+            'order' => 2,
+        ]);
+        $this->assertNull($productWithAccidentalUrl->fresh()->link);
+
+        // 2. Même si une ancienne ligne en base était déjà corrompue via SQL brut ("null" ou ressource placée dans Boutique)
+        $legacyPollutedBoutiqueItem = Subsection::create([
+            'section_id' => $boutiqueSection->id,
+            'title' => 'Livre Physique Boutique',
+            'type' => 'ressource',
+            'prix' => 6000,
+            'order' => 3,
+        ]);
+        \Illuminate\Support\Facades\DB::table('subsections')
+            ->where('id', $productWithFakeNull->id)
+            ->update(['link' => 'null']);
+        \Illuminate\Support\Facades\DB::table('subsections')
+            ->where('id', $legacyPollutedBoutiqueItem->id)
+            ->update(['link' => 'https://drive.torahdiffusion.ci/erreur-boutique.pdf']);
+
+        $realEbook = Subsection::create([
+            'section_id' => $biblioSection->id,
+            'title' => 'Brochure Halakha PDF',
+            'type' => 'ressource',
+            'prix' => 3000,
+            'link' => 'https://drive.torahdiffusion.ci/halakha.pdf',
+            'order' => 1,
+        ]);
+
+        // Panier mixte : 2 articles Boutique corrompus + 1 vraie ressource Bibliothèque
+        $mixedRef = 'TDI-20261209-MIXED1';
+        $this->post('/api/payments/confirm-manual', [
+            'reference' => $mixedRef,
+            'payer_phone' => '0709090909',
+            'proof' => $this->fakeProof('mixed.jpg'),
+            'nom' => 'Ruben',
+            'email' => 'ruben@example.com',
+            'numero' => '0709090909',
+            'type' => 'cart',
+            'totalPrice' => 17000,
+            'totalItems' => 3,
+            'cart' => json_encode([
+                ['product_id' => $productWithFakeNull->id, 'quantity' => 1, 'itemFrom' => 'boutique'],
+                ['product_id' => $legacyPollutedBoutiqueItem->id, 'quantity' => 1, 'itemFrom' => 'boutique'],
+                ['product_id' => $realEbook->id, 'quantity' => 1, 'itemFrom' => 'bibliotheque'],
+            ]),
+        ], ['Accept' => 'application/json'])->assertStatus(201);
+
+        $order = Order::where('reference', $mixedRef)->firstOrFail();
+
+        Sanctum::actingAs($this->createSuperAdmin());
+        $this->postJson("/api/orders/{$order->id}/confirm-payment")->assertStatus(200);
+
+        // Seule la vraie ressource Bibliothèque doit être envoyée dans le mail (jamais les articles Boutique)
+        Mail::assertSent(OrderConfirm::class, function (OrderConfirm $mail) {
+            return $mail->hasTo('ruben@example.com')
+                && count($mail->resources) === 1
+                && $mail->resources[0]['title'] === 'Brochure Halakha PDF'
+                && $mail->resources[0]['link'] === 'https://drive.torahdiffusion.ci/halakha.pdf';
+        });
+    }
 }
