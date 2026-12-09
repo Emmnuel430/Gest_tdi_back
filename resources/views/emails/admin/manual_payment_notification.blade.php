@@ -11,7 +11,7 @@
         $meta = $transaction->metadata ?? [];
         $custom = $meta['custom_fields'] ?? [];
         $payerPhone = $summary['payer_phone'] ?? ($meta['payer_phone'] ?? $transaction->numero ?? '-');
-        $operatorRef = $summary['operator_reference'] ?? ($meta['operator_reference'] ?? null);
+        $proofUrl = $summary['payment_proof_url'] ?? ($meta['payment_proof_url'] ?? null);
         $planName = $summary['plan_name'] ?? ($meta['plan_name'] ?? null);
         $stepLabels = [
             'registration' => 'Inscription initiale (Formule étudiante)',
@@ -63,12 +63,17 @@
                                     <td style="color:#64748b;"><strong>Numéro émetteur :</strong></td>
                                     <td style="font-family:Consolas, monospace; font-weight:bold;">{{ $payerPhone }}</td>
                                 </tr>
-                                @if(!empty($operatorRef))
-                                    <tr>
-                                        <td style="color:#64748b;"><strong>Référence SMS saisie :</strong></td>
-                                        <td style="font-family:Consolas, monospace; color:#0f766e; font-weight:bold;">{{ $operatorRef }}</td>
-                                    </tr>
-                                @endif
+                                <tr>
+                                    <td style="color:#64748b;"><strong>Capture du dépôt :</strong></td>
+                                    <td>
+                                        @if(!empty($proofUrl))
+                                            <a href="{{ $proofUrl }}" style="color:#162556; font-weight:bold;">Voir la capture</a>
+                                            <span style="color:#64748b; font-size:12px;">(également jointe à cet email)</span>
+                                        @else
+                                            <span style="color:#b91c1c;">Non fournie</span>
+                                        @endif
+                                    </td>
+                                </tr>
                                 <tr>
                                     <td style="color:#64748b;"><strong>Référence TDI :</strong></td>
                                     <td style="font-family:Consolas, monospace;">{{ $transaction->reference }}</td>
@@ -80,6 +85,18 @@
                             </table>
                         </td>
                     </tr>
+
+                    <!-- APERÇU CAPTURE -->
+                    @if(!empty($proofUrl))
+                        <tr>
+                            <td align="center" style="padding:5px 0 15px 0;">
+                                <a href="{{ $proofUrl }}">
+                                    <img src="{{ $proofUrl }}" alt="Capture du dépôt Mobile Money"
+                                        style="max-width:280px; max-height:420px; border:1px solid #e2e8f0; border-radius:8px;">
+                                </a>
+                            </td>
+                        </tr>
+                    @endif
 
                     <!-- COORDONNÉES CLIENT -->
                     <tr>

@@ -6,6 +6,7 @@ use App\Models\Transaction;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Storage;
 
 class AdminManualPaymentNotification extends Mailable
 {
@@ -58,6 +59,18 @@ class AdminManualPaymentNotification extends Mailable
 
         if (! empty($this->transaction->email)) {
             $mailable->replyTo($this->transaction->email, $clientName);
+        }
+
+        // 📸 Joindre la capture d'écran du dépôt Mobile Money
+        $proofPath = $this->summary['payment_proof_path']
+            ?? ($this->transaction->metadata['payment_proof_path'] ?? null);
+
+        if ($proofPath && Storage::disk('public')->exists($proofPath)) {
+            $mailable->attachFromStorageDisk(
+                'public',
+                $proofPath,
+                'capture-depot-'.$this->transaction->reference.'.'.pathinfo($proofPath, PATHINFO_EXTENSION)
+            );
         }
 
         return $mailable;

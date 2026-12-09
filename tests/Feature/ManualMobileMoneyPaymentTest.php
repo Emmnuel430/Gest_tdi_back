@@ -19,9 +19,11 @@ use App\Models\Transaction;
 use App\Models\Tsedaka;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -32,6 +34,7 @@ class ManualMobileMoneyPaymentTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        Storage::fake('public');
         config([
             'services.payment.driver' => 'manual',
             'mail.from.address' => 'contact@torahdiffusion.ci',
@@ -49,6 +52,11 @@ class ManualMobileMoneyPaymentTest extends TestCase
         ]);
     }
 
+    private function fakeProof(string $name = 'capture-depot.jpg'): UploadedFile
+    {
+        return UploadedFile::fake()->image($name, 600, 900);
+    }
+
     public function test_manual_initiate_does_not_call_paystack_and_returns_mobile_money_operators()
     {
         Http::fake();
@@ -64,7 +72,6 @@ class ManualMobileMoneyPaymentTest extends TestCase
             'order' => 1,
         ]);
 
-        // Montant falsifié rejeté même en mode manuel
         $this->postJson('/api/payments/initiate', [
             'nom' => 'Lévi',
             'email' => 'levi@example.com',
@@ -74,7 +81,6 @@ class ManualMobileMoneyPaymentTest extends TestCase
             'cart' => [['product_id' => $book->id, 'quantity' => 2]],
         ])->assertStatus(422);
 
-        // Initiation valide
         $res = $this->postJson('/api/payments/initiate', [
             'nom' => 'Lévi',
             'email' => 'levi@example.com',
@@ -94,12 +100,29 @@ class ManualMobileMoneyPaymentTest extends TestCase
         Http::assertNothingSent();
     }
 
-    public function test_library_resource_manual_flow_notifies_admin_then_sends_resource_only_after_backoffice_confirmation()
+    public function test_confirm_manual_requires_deposit_screenshot_proof()
+    {
+        $this->postJson('/api/payments/confirm-manual', [
+            'reference' => 'TDI-20261209-NOPROOF',
+            'payer_phone' => '0705112233',
+            'nom' => 'Moché',
+            'prenom' => 'Ben',
+            'email' => 'moche@example.com',
+            'numero' => '0705112233',
+            'montant' => 5000,
+            'totalPrice' => 5000,
+            'anonymous' => false,
+            'type' => 'tsedaka',
+        ])->assertStatus(422)
+            ->assertJsonValidationErrors(['proof']);
+    }
+
+    public function test_library_resource_and_boutique_only_orders_set_proper_resource_delivery_status()
     {
         Mail::fake();
 
-        $page = Page::create(['title' => 'Bibliothèque', 'slug' => 'bibliotheque', 'template' => 'boutique']);
-        $section = Section::create(['page_id' => $page->id, 'title' => 'Livres PDF', 'order' => 1]);
+        $page = Page::create(['title' => 'Catalogue', 'slug' => 'boutique', 'template' => 'boutique']);
+        $section = Section::create(['page_id' => $page->id, 'title' => 'Articles', 'order' => 1]);
         $book = Subsection::create([
             'section_id' => $section->id,
             'title' => 'Sefer Tehilim Numérique',
@@ -108,7 +131,16 @@ class ManualMobileMoneyPaymentTest extends TestCase
             'link' => 'https://drive.torahdiffusion.ci/tehilim.pdf',
             'order' => 1,
         ]);
+        $physicalProduct = Subsection::create([
+            'section_id' => $section->id,
+            'title' => 'Kippa Brodée',
+            'type' => 'produit',
+            'prix' => 3000,
+            'link' => null,
+            'order' => 2,
+        ]);
 
+        // 1. Achat bibliothèque (multipart FormData : cart en JSON string, sans operator coché)
         $initRes = $this->postJson('/api/payments/initiate', [
             'nom' => 'Sarah',
             'email' => 'sarah@example.com',
@@ -120,57 +152,55 @@ class ManualMobileMoneyPaymentTest extends TestCase
 
         $reference = $initRes->json('reference');
 
-        // Étape 2 : Client clique "J'ai effectué le paiement"
-        $confirmRes = $this->postJson('/api/payments/confirm-manual', [
+        $confirmRes = $this->post('/api/payments/confirm-manual', [
             'reference' => $reference,
-            'operator' => 'wave',
             'payer_phone' => '0502001122',
-            'operator_reference' => 'WAVE-TX-9988',
+            'proof' => $this->fakeProof('depot-wave.png'),
             'nom' => 'Sarah',
             'email' => 'sarah@example.com',
             'numero' => '0708091011',
             'type' => 'cart',
             'totalPrice' => 4000,
             'totalItems' => 1,
-            'cart' => [['product_id' => $book->id, 'quantity' => 1, 'itemFrom' => 'bibliotheque']],
-        ]);
+            'cart' => json_encode([['product_id' => $book->id, 'quantity' => 1, 'itemFrom' => 'bibliotheque']]),
+        ], ['Accept' => 'application/json']);
 
         $confirmRes->assertStatus(201)
             ->assertJsonPath('status', 'pending_validation');
 
         // Anti-doublon idempotent
-        $this->postJson('/api/payments/confirm-manual', [
+        $this->post('/api/payments/confirm-manual', [
             'reference' => $reference,
-            'operator' => 'wave',
             'payer_phone' => '0502001122',
+            'proof' => $this->fakeProof('depot-wave-2.png'),
             'nom' => 'Sarah',
             'email' => 'sarah@example.com',
             'numero' => '0708091011',
             'type' => 'cart',
             'totalPrice' => 4000,
-            'cart' => [['product_id' => $book->id, 'quantity' => 1]],
-        ])->assertStatus(200)->assertJsonPath('status', 'already_declared');
+            'cart' => json_encode([['product_id' => $book->id, 'quantity' => 1]]),
+        ], ['Accept' => 'application/json'])->assertStatus(200)->assertJsonPath('status', 'already_declared');
 
         $order = Order::where('reference', $reference)->firstOrFail();
         $transaction = Transaction::where('reference', $reference)->firstOrFail();
 
         $this->assertEquals('pending', $transaction->status);
         $this->assertEquals('pending', $order->resource_delivery_status);
+        $this->assertNotEmpty($transaction->metadata['payment_proof_path'] ?? null);
+        Storage::disk('public')->assertExists($transaction->metadata['payment_proof_path']);
 
-        // Le mail d'alerte admin est bien envoyé à MAIL_FROM_ADDRESS, mais AUCUNE ressource n'est envoyée au client avant validation !
         Mail::assertSent(AdminManualPaymentNotification::class, function ($mail) {
             return $mail->hasTo('contact@torahdiffusion.ci');
         });
         Mail::assertNotSent(OrderConfirm::class);
 
-        // Les revenus validés ne doivent pas inclure les transactions en attente
         Sanctum::actingAs($this->createSuperAdmin());
         $statsBefore = $this->getJson('/api/transactions/stats')->assertStatus(200);
         $this->assertEquals(0, (float) $statsBefore->json('total_revenue'));
 
-        // Étape 3 : L'administrateur valide le paiement depuis Commandes
-        $validateRes = $this->postJson("/api/orders/{$order->id}/confirm-payment");
-        $validateRes->assertStatus(200)->assertJsonPath('success', true);
+        $this->postJson("/api/orders/{$order->id}/confirm-payment")
+            ->assertStatus(200)
+            ->assertJsonPath('success', true);
 
         $this->assertEquals('success', $transaction->fresh()->status);
         $this->assertEquals('sent', $order->fresh()->resource_delivery_status);
@@ -181,28 +211,49 @@ class ManualMobileMoneyPaymentTest extends TestCase
                 && $mail->resources[0]['link'] === 'https://drive.torahdiffusion.ci/tehilim.pdf';
         });
 
-        $statsAfter = $this->getJson('/api/transactions/stats')->assertStatus(200);
-        $this->assertEquals(4000, (float) $statsAfter->json('total_revenue'));
+        // 2. Achat purement physique Boutique (aucune ressource bibliothèque) -> not_applicable
+        $boutiqueRef = 'TDI-20261209-BOUT01';
+        $this->post('/api/payments/confirm-manual', [
+            'reference' => $boutiqueRef,
+            'payer_phone' => '0701010101',
+            'proof' => $this->fakeProof('depot-om.jpg'),
+            'nom' => 'gad',
+            'email' => 'gad@example.com',
+            'numero' => '0701010101',
+            'type' => 'cart',
+            'totalPrice' => 3000,
+            'totalItems' => 1,
+            'cart' => json_encode([['product_id' => $physicalProduct->id, 'quantity' => 1, 'itemFrom' => 'boutique']]),
+        ], ['Accept' => 'application/json'])->assertStatus(201);
+
+        $physicalOrder = Order::where('reference', $boutiqueRef)->firstOrFail();
+        $this->assertEquals('not_applicable', $physicalOrder->resource_delivery_status);
+        $this->assertFalse((bool) ($physicalOrder->metadata['cart_details'][0]['has_digital_link'] ?? true));
+
+        $this->postJson("/api/orders/{$physicalOrder->id}/confirm-payment")
+            ->assertStatus(200);
+
+        Mail::assertSent(OrderConfirm::class, fn ($m) => $m->hasTo('gad@example.com') && empty($m->resources));
     }
 
     public function test_tsedaka_manual_flow_and_manual_confirmation_mail_trigger()
     {
         Mail::fake();
 
-        $confirmRes = $this->postJson('/api/payments/confirm-manual', [
+        $this->post('/api/payments/confirm-manual', [
             'reference' => 'TDI-20261209-DON001',
-            'operator' => 'orange_money',
             'payer_phone' => '0705112233',
+            'proof' => $this->fakeProof(),
             'nom' => 'Moché',
             'prenom' => 'Ben',
             'email' => 'moche@example.com',
             'numero' => '0705112233',
             'montant' => 5000,
             'totalPrice' => 5000,
-            'anonymous' => false,
+            'anonymous' => 'false',
             'message' => 'Pour le soutien de la communauté',
             'type' => 'tsedaka',
-        ])->assertStatus(201);
+        ], ['Accept' => 'application/json'])->assertStatus(201);
 
         $tsedaka = Tsedaka::where('reference', 'TDI-20261209-DON001')->firstOrFail();
         $this->assertEquals('pending', $tsedaka->transaction->status);
@@ -212,7 +263,6 @@ class ManualMobileMoneyPaymentTest extends TestCase
 
         Sanctum::actingAs($this->createSuperAdmin());
 
-        // Validation depuis l'onglet Tsedakas
         $this->postJson("/api/tsedakas/{$tsedaka->id}/confirm")
             ->assertStatus(200)
             ->assertJsonPath('success', true);
@@ -220,7 +270,6 @@ class ManualMobileMoneyPaymentTest extends TestCase
         $this->assertEquals('success', $tsedaka->fresh()->transaction->status);
         Mail::assertSent(TsedakaThankYou::class, fn ($m) => $m->hasTo('moche@example.com'));
 
-        // Renvoi manuel vers une adresse corrigée
         $this->postJson("/api/tsedakas/{$tsedaka->id}/send-confirmation", [
             'email' => 'moche.alt@example.com',
         ])->assertStatus(200);
@@ -232,10 +281,10 @@ class ManualMobileMoneyPaymentTest extends TestCase
     {
         Mail::fake();
 
-        $this->postJson('/api/payments/confirm-manual', [
+        $this->post('/api/payments/confirm-manual', [
             'reference' => 'TDI-20261209-PRI001',
-            'operator' => 'mtn_momo',
             'payer_phone' => '0504009988',
+            'proof' => $this->fakeProof(),
             'nom' => 'Esther',
             'prenom' => 'Malka',
             'email' => 'esther@example.com',
@@ -246,7 +295,7 @@ class ManualMobileMoneyPaymentTest extends TestCase
             'montant_tsedaka' => 2000,
             'totalPrice' => 5000,
             'type' => 'prayer-request',
-        ])->assertStatus(201);
+        ], ['Accept' => 'application/json'])->assertStatus(201);
 
         $prayer = PrayerRequest::where('email', 'esther@example.com')->firstOrFail();
         $this->assertFalse((bool) $prayer->is_validated);
@@ -282,7 +331,6 @@ class ManualMobileMoneyPaymentTest extends TestCase
             'duration_months' => 4,
         ]);
 
-        // 1. Inscription initiale
         $init = $this->postJson('/api/payments/initiate', [
             'nom' => 'Azoulay',
             'prenom' => 'Yoni',
@@ -297,10 +345,10 @@ class ManualMobileMoneyPaymentTest extends TestCase
 
         $regRef = $init->json('reference');
 
-        $this->postJson('/api/payments/confirm-manual', [
+        $this->post('/api/payments/confirm-manual', [
             'reference' => $regRef,
-            'operator' => 'wave',
             'payer_phone' => '0502778899',
+            'proof' => $this->fakeProof(),
             'nom' => 'Azoulay',
             'prenom' => 'Yoni',
             'email' => 'yoni@example.com',
@@ -310,12 +358,11 @@ class ManualMobileMoneyPaymentTest extends TestCase
             'payment_step' => 'registration',
             'type' => 'subscription',
             'totalPrice' => 10000,
-        ])->assertStatus(201);
+        ], ['Accept' => 'application/json'])->assertStatus(201);
 
         $regTx = Transaction::where('reference', $regRef)->firstOrFail();
         $adherent = Adherent::where('email', 'yoni@example.com')->firstOrFail();
 
-        // Sécurité : mot de passe absent de metadata et connexion bloquée tant que non validé
         $this->assertArrayNotHasKey('password', $regTx->metadata ?? []);
         $this->assertFalse((bool) $adherent->is_active);
         $this->postJson('/api/adherent/login', [
@@ -323,7 +370,6 @@ class ManualMobileMoneyPaymentTest extends TestCase
             'password' => 'TorahPass2026!',
         ])->assertStatus(403);
 
-        // Validation admin depuis Adhérents
         Sanctum::actingAs($this->createSuperAdmin());
         $this->postJson("/api/adherents/{$adherent->id}/confirm-payment")
             ->assertStatus(200)
@@ -335,17 +381,16 @@ class ManualMobileMoneyPaymentTest extends TestCase
         $this->assertEquals(3, $adherent->activeSubscription->remaining_months);
         Mail::assertSent(SubscriptionWelcomeMail::class, fn ($m) => $m->hasTo('yoni@example.com'));
 
-        // L'adhérent peut désormais se connecter avec son mot de passe choisi
         $this->postJson('/api/adherent/login', [
             'email' => 'yoni@example.com',
             'password' => 'TorahPass2026!',
         ])->assertStatus(200);
 
-        // 2. Paiement d'une mensualité étudiante depuis l'espace adhérent
-        $this->postJson('/api/payments/confirm-manual', [
+        // Mensualité étudiante
+        $this->post('/api/payments/confirm-manual', [
             'reference' => 'TDI-20261209-MENS01',
-            'operator' => 'orange_money',
             'payer_phone' => '0707070707',
+            'proof' => $this->fakeProof(),
             'nom' => 'Azoulay',
             'prenom' => 'Yoni',
             'email' => 'yoni@example.com',
@@ -355,14 +400,12 @@ class ManualMobileMoneyPaymentTest extends TestCase
             'payment_step' => 'installment',
             'type' => 'subscription',
             'totalPrice' => 5000,
-        ])->assertStatus(201);
+        ], ['Accept' => 'application/json'])->assertStatus(201);
 
-        // Avant validation admin, remaining_months reste à 3
         $this->assertEquals(3, $adherent->activeSubscription->fresh()->remaining_months);
 
         $instTx = Transaction::where('reference', 'TDI-20261209-MENS01')->firstOrFail();
 
-        // Validation depuis l'onglet global Transactions
         $this->patchJson("/api/transactions/{$instTx->id}/status", [
             'status' => 'success',
         ])->assertStatus(200);

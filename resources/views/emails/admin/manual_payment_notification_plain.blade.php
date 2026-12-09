@@ -1,17 +1,14 @@
 @php
     $meta = $transaction->metadata ?? [];
-    $custom = $meta['custom_fields'] ?? [];
     $payerPhone = $summary['payer_phone'] ?? ($meta['payer_phone'] ?? $transaction->numero ?? '-');
-    $operatorRef = $summary['operator_reference'] ?? ($meta['operator_reference'] ?? null);
+    $proofUrl = $summary['payment_proof_url'] ?? ($meta['payment_proof_url'] ?? null);
 @endphp
 NOUVEAU PAIEMENT MOBILE MONEY À VÉRIFIER — {{ $typeLabel }}
 
 Montant déclaré : {{ $formattedAmount }} FCFA
 Opérateur Mobile Money : {{ $operatorLabel }}
 Numéro émetteur : {{ $payerPhone }}
-@if(!empty($operatorRef))
-Référence SMS : {{ $operatorRef }}
-@endif
+Capture du dépôt : {{ $proofUrl ?: 'Non fournie' }} (jointe à cet email)
 Référence TDI : {{ $transaction->reference }}
 
 Client : {{ $transaction->nom ?: 'Anonyme' }}

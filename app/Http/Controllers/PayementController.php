@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class PayementController extends Controller
@@ -276,155 +277,179 @@ class PayementController extends Controller
                 ], 422);
             }
 
-            $operatorCode = $request->operator;
-            $operatorLabel = config("services.payment.mobile_money.{$operatorCode}.label", $operatorCode);
+            $operatorCode = $request->operator ?: null;
+            $operatorLabel = $operatorCode
+                ? config("services.payment.mobile_money.{$operatorCode}.label", $operatorCode)
+                : 'Mobile Money';
 
             $plan = null;
             if ($request->type === 'subscription' && $request->subscription_plan_id) {
                 $plan = SubscriptionPlan::find($request->subscription_plan_id);
             }
 
-            $transaction = DB::transaction(function () use (
-                $request,
-                $reference,
-                $paymentStep,
-                $expectedAmount,
-                $operatorCode,
-                $operatorLabel,
-                $plan
-            ) {
-                $anonymous = $request->type === 'tsedaka'
-                    && filter_var($request->anonymous ?? false, FILTER_VALIDATE_BOOLEAN);
+            // 📸 Capture d'écran du dépôt Mobile Money (obligatoire)
+            $proofFile = $request->file('proof');
+            $safeReference = preg_replace('/[^A-Za-z0-9\-]/', '', $reference) ?: Str::random(10);
+            $proofPath = $proofFile->storeAs(
+                'payment-proofs/'.now()->format('Y/m'),
+                $safeReference.'-'.Str::random(6).'.'.($proofFile->guessExtension() ?: 'jpg'),
+                'public'
+            );
+            $proofUrl = rtrim($request->getSchemeAndHttpHost(), '/').'/storage/'.$proofPath;
 
-                $nom = $anonymous ? 'Anonyme' : ($request->nom ?: 'Client');
-                $prenom = $anonymous ? 'Donateur' : ($request->prenom ?: '');
-                $customFields = $this->getCustomFields($request);
+            try {
+                $transaction = DB::transaction(function () use (
+                    $request,
+                    $reference,
+                    $paymentStep,
+                    $expectedAmount,
+                    $operatorCode,
+                    $operatorLabel,
+                    $plan,
+                    $proofPath,
+                    $proofUrl
+                ) {
+                    $anonymous = $request->type === 'tsedaka'
+                        && filter_var($request->anonymous ?? false, FILTER_VALIDATE_BOOLEAN);
 
-                $metadata = [
-                    'email' => $request->email,
-                    'type' => $request->type,
-                    'numero' => $request->numero,
-                    'nom' => $nom,
-                    'prenom' => $prenom,
-                    'commune' => $request->commune ?? null,
-                    'total_items' => $request->totalItems ?? null,
-                    'payment_method' => 'mobile_money',
-                    'mobile_money_operator' => $operatorCode,
-                    'mobile_money_operator_label' => $operatorLabel,
-                    'payer_phone' => $request->payer_phone,
-                    'operator_reference' => $request->operator_reference ?: null,
-                    'declared_at' => now()->toIso8601String(),
-                    'custom_fields' => $customFields,
-                ];
+                    $nom = $anonymous ? 'Anonyme' : ($request->nom ?: 'Client');
+                    $prenom = $anonymous ? 'Donateur' : ($request->prenom ?: '');
+                    $customFields = $this->getCustomFields($request);
 
-                if ($request->type === 'subscription') {
-                    $metadata['subscription_plan_id'] = $request->subscription_plan_id;
-                    $metadata['plan_name'] = $plan?->name;
-                    $metadata['payment_step'] = $paymentStep;
-                    $metadata['payment_index'] = $request->payment_index;
-                }
+                    $metadata = [
+                        'email' => $request->email,
+                        'type' => $request->type,
+                        'numero' => $request->numero,
+                        'nom' => $nom,
+                        'prenom' => $prenom,
+                        'commune' => $request->commune ?? null,
+                        'total_items' => $request->totalItems ?? null,
+                        'payment_method' => 'mobile_money',
+                        'mobile_money_operator' => $operatorCode,
+                        'mobile_money_operator_label' => $operatorLabel,
+                        'payer_phone' => $request->payer_phone,
+                        'payment_proof_path' => $proofPath,
+                        'payment_proof_url' => $proofUrl,
+                        'declared_at' => now()->toIso8601String(),
+                        'custom_fields' => $customFields,
+                    ];
 
-                $transaction = Transaction::create([
-                    'reference' => $reference,
-                    'amount' => $expectedAmount,
-                    'currency' => 'XOF',
-                    'status' => 'pending',
-                    'nom' => trim($nom.' '.$prenom) ?: 'Client N/A',
-                    'email' => $request->email,
-                    'numero' => $request->numero ?: $request->payer_phone,
-                    'type' => $request->type,
-                    'payment_step' => $request->type === 'subscription' ? $paymentStep : null,
-                    'payment_index' => ($request->type === 'subscription' && is_numeric($request->payment_index))
-                        ? (int) $request->payment_index
-                        : null,
-                    'metadata' => $metadata,
-                ]);
+                    if ($request->type === 'subscription') {
+                        $metadata['subscription_plan_id'] = $request->subscription_plan_id;
+                        $metadata['plan_name'] = $plan?->name;
+                        $metadata['payment_step'] = $paymentStep;
+                        $metadata['payment_index'] = $request->payment_index;
+                    }
 
-                switch ($request->type) {
-                    case 'cart':
-                        $order = Order::create([
-                            'reference' => $transaction->reference,
-                            'nom' => $transaction->nom,
-                            'email' => $transaction->email,
-                            'numero' => $transaction->numero,
-                            'commune' => $metadata['commune'] ?? null,
-                            'total_items' => $metadata['total_items'] ?? null,
-                            'metadata' => $customFields,
-                            'status' => 'pending',
-                            'resource_delivery_status' => 'pending',
-                        ]);
-                        $transaction->transactionable()->associate($order)->save();
-                        break;
+                    $transaction = Transaction::create([
+                        'reference' => $reference,
+                        'amount' => $expectedAmount,
+                        'currency' => 'XOF',
+                        'status' => 'pending',
+                        'nom' => trim($nom.' '.$prenom) ?: 'Client N/A',
+                        'email' => $request->email,
+                        'numero' => $request->numero ?: $request->payer_phone,
+                        'type' => $request->type,
+                        'payment_step' => $request->type === 'subscription' ? $paymentStep : null,
+                        'payment_index' => ($request->type === 'subscription' && is_numeric($request->payment_index))
+                            ? (int) $request->payment_index
+                            : null,
+                        'metadata' => $metadata,
+                    ]);
 
-                    case 'tsedaka':
-                        $tsedaka = Tsedaka::create([
-                            'reference' => $transaction->reference,
-                            'nom' => $nom,
-                            'prenom' => $prenom,
-                            'email' => $request->email,
-                            'numero' => $transaction->numero,
-                            'montant' => (int) round($expectedAmount),
-                            'anonymous' => $anonymous,
-                            'message' => $request->message ?? null,
-                        ]);
-                        $transaction->transactionable()->associate($tsedaka)->save();
-                        break;
+                    switch ($request->type) {
+                        case 'cart':
+                            $hasDigitalResources = collect($customFields['cart_details'] ?? [])
+                                ->contains(fn ($item) => ! empty($item['has_digital_link']) || ($item['type'] ?? null) === 'ressource');
 
-                    case 'prayer-request':
-                        $prayer = PrayerRequest::create([
-                            'nom' => $request->nom ?: 'Anonyme',
-                            'prenom' => $request->prenom ?: '',
-                            'email' => $request->email,
-                            'numero' => $transaction->numero,
-                            'objet' => $request->objet,
-                            'message' => $request->message ?? '',
-                            'is_validated' => false,
-                        ]);
-                        $transaction->transactionable()->associate($prayer)->save();
-                        break;
-
-                    case 'subscription':
-                        if (in_array($paymentStep, ['registration', 'full'])) {
-                            $hashedPassword = Cache::pull("pending_sub_pwd_{$reference}")
-                                ?? Cache::pull('pending_sub_pwd_email_'.md5(strtolower($request->email)))
-                                ?? (($request->filled('password') && $request->password !== 'null')
-                                    ? bcrypt($request->password)
-                                    : bcrypt(Str::random(16)));
-
-                            $adherent = Adherent::create([
-                                'email' => $request->email,
-                                'nom' => $request->nom ?: 'Adhérent',
-                                'prenom' => $request->prenom ?: '',
-                                'contact' => $transaction->numero,
-                                'password' => $hashedPassword,
-                                'is_active' => false,
+                            $order = Order::create([
+                                'reference' => $transaction->reference,
+                                'nom' => $transaction->nom,
+                                'email' => $transaction->email,
+                                'numero' => $transaction->numero,
+                                'commune' => $metadata['commune'] ?? null,
+                                'total_items' => $metadata['total_items'] ?? null,
+                                'metadata' => $customFields,
+                                'status' => 'pending',
+                                'resource_delivery_status' => $hasDigitalResources ? 'pending' : 'not_applicable',
                             ]);
+                            $transaction->transactionable()->associate($order)->save();
+                            break;
 
-                            $transaction->transactionable()->associate($adherent)->save();
-                        } else {
-                            $adherent = Adherent::where('email', $request->email)->first();
-                            $activeSub = $adherent?->subscriptions()
-                                ->where('subscription_plan_id', $request->subscription_plan_id)
-                                ->where('status', 'active')
-                                ->first() ?? $adherent?->activeSubscription;
+                        case 'tsedaka':
+                            $tsedaka = Tsedaka::create([
+                                'reference' => $transaction->reference,
+                                'nom' => $nom,
+                                'prenom' => $prenom,
+                                'email' => $request->email,
+                                'numero' => $transaction->numero,
+                                'montant' => (int) round($expectedAmount),
+                                'anonymous' => $anonymous,
+                                'message' => $request->message ?? null,
+                            ]);
+                            $transaction->transactionable()->associate($tsedaka)->save();
+                            break;
 
-                            if ($activeSub) {
-                                $transaction->transactionable()->associate($activeSub)->save();
-                            } elseif ($adherent) {
+                        case 'prayer-request':
+                            $prayer = PrayerRequest::create([
+                                'nom' => $request->nom ?: 'Anonyme',
+                                'prenom' => $request->prenom ?: '',
+                                'email' => $request->email,
+                                'numero' => $transaction->numero,
+                                'objet' => $request->objet,
+                                'message' => $request->message ?? '',
+                                'is_validated' => false,
+                            ]);
+                            $transaction->transactionable()->associate($prayer)->save();
+                            break;
+
+                        case 'subscription':
+                            if (in_array($paymentStep, ['registration', 'full'])) {
+                                $hashedPassword = Cache::pull("pending_sub_pwd_{$reference}")
+                                    ?? Cache::pull('pending_sub_pwd_email_'.md5(strtolower($request->email)))
+                                    ?? (($request->filled('password') && $request->password !== 'null')
+                                        ? bcrypt($request->password)
+                                        : bcrypt(Str::random(16)));
+
+                                $adherent = Adherent::create([
+                                    'email' => $request->email,
+                                    'nom' => $request->nom ?: 'Adhérent',
+                                    'prenom' => $request->prenom ?: '',
+                                    'contact' => $transaction->numero,
+                                    'password' => $hashedPassword,
+                                    'is_active' => false,
+                                ]);
+
                                 $transaction->transactionable()->associate($adherent)->save();
-                            }
-                        }
-                        break;
-                }
+                            } else {
+                                $adherent = Adherent::where('email', $request->email)->first();
+                                $activeSub = $adherent?->subscriptions()
+                                    ->where('subscription_plan_id', $request->subscription_plan_id)
+                                    ->where('status', 'active')
+                                    ->first() ?? $adherent?->activeSubscription;
 
-                return $transaction;
-            });
+                                if ($activeSub) {
+                                    $transaction->transactionable()->associate($activeSub)->save();
+                                } elseif ($adherent) {
+                                    $transaction->transactionable()->associate($adherent)->save();
+                                }
+                            }
+                            break;
+                    }
+
+                    return $transaction;
+                });
+            } catch (\Throwable $e) {
+                Storage::disk('public')->delete($proofPath);
+                throw $e;
+            }
 
             $adminEmail = config('mail.from.address');
             $summary = [
                 'operator_label' => $operatorLabel,
                 'payer_phone' => $request->payer_phone,
-                'operator_reference' => $request->operator_reference ?: null,
+                'payment_proof_path' => $proofPath,
+                'payment_proof_url' => $proofUrl,
                 'plan_name' => $plan?->name,
             ];
 
