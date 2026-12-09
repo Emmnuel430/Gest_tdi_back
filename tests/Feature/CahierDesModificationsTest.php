@@ -335,6 +335,8 @@ class CahierDesModificationsTest extends TestCase
      */
     public function test_tache_03_minimum_amount_2000_fcfa_validation_for_prayer_and_tsedaka()
     {
+        config(['services.payment.driver' => 'paystack']);
+
         $capturedAmounts = [];
         Http::fake(function ($request) use (&$capturedAmounts) {
             $data = $request->data();

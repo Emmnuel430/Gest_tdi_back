@@ -21,6 +21,7 @@ class AdherentController extends Controller
         $query = Adherent::with([
             'activeSubscription.plan',
             'activeSubscription.transactions',
+            'pendingTransactions',
         ])->orderByDesc('created_at');
 
         if ($request->has('page') || $request->has('per_page')) {
@@ -89,9 +90,68 @@ class AdherentController extends Controller
 
     public function show($id)
     {
-        $adherent = Adherent::with('profile')->findOrFail($id);
+        $adherent = Adherent::with([
+            'profile',
+            'activeSubscription.plan',
+            'activeSubscription.transactions',
+            'pendingTransactions',
+        ])->findOrFail($id);
 
         return response()->json(['data' => $adherent]);
+    }
+
+    public function confirmPayment(Request $request, $id)
+    {
+        $request->validate([
+            'transaction_id' => 'nullable|integer|exists:transactions,id',
+        ]);
+
+        $adherent = Adherent::with([
+            'activeSubscription.transactions',
+            'pendingTransactions',
+        ])->findOrFail($id);
+
+        $transaction = null;
+        if ($request->filled('transaction_id')) {
+            $transaction = \App\Models\Transaction::find($request->integer('transaction_id'));
+        }
+
+        if (! $transaction) {
+            $transaction = $adherent->pendingTransactions->first()
+                ?? $adherent->activeSubscription?->transactions?->firstWhere('status', 'pending')
+                ?? \App\Models\Transaction::where('type', 'subscription')
+                    ->where('status', 'pending')
+                    ->where('email', $adherent->email)
+                    ->latest()
+                    ->first();
+        }
+
+        if (! $transaction) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Aucun paiement en attente trouvé pour cet adhérent.',
+            ], 404);
+        }
+
+        $result = app(\App\Actions\ConfirmManualTransaction::class)->execute($transaction, $request->user());
+
+        if (($result['status'] ?? null) === 'error') {
+            return response()->json([
+                'success' => false,
+                'message' => $result['message'] ?? 'Impossible de valider ce paiement.',
+            ], $result['code'] ?? 400);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Paiement adhérent validé et email de confirmation envoyé.',
+            'data' => $adherent->fresh([
+                'profile',
+                'activeSubscription.plan',
+                'activeSubscription.transactions',
+                'pendingTransactions',
+            ]),
+        ]);
     }
 
     public function login(Request $request)
@@ -183,7 +243,11 @@ class AdherentController extends Controller
 
     public function me(Request $request)
     {
-        $adherent = $request->user()->load(['profile', 'activeSubscription.plan']);
+        $adherent = $request->user()->load([
+            'profile',
+            'activeSubscription.plan',
+            'activeSubscription.transactions',
+        ]);
 
         return response()->json([
             'adherent' => new AdherentResource($adherent),

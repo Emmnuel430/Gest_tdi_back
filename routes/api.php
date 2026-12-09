@@ -73,11 +73,13 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/prayer-requests', [PrayerRequestController::class, 'index']);
     Route::delete('/prayer-requests/{id}', [PrayerRequestController::class, 'destroy']); // Supprimer une demande de prière
     Route::post('/prayer-requests/{id}/validate', [PrayerRequestController::class, 'validatePrayerRequest']);
+    Route::post('/prayer-requests/{id}/send-confirmation', [PrayerRequestController::class, 'sendConfirmation'])->middleware('throttle:10,1');
 
     // Adherents
     Route::get('/adherents', [AdherentController::class, 'index']);
     Route::delete('/adherents/{id}', [AdherentController::class, 'destroy']); // Supprimer un adhérent
     Route::patch('/adherents/{id}/toggle-validate', [AdherentController::class, 'toggleValidateAdherent']);
+    Route::post('/adherents/{id}/confirm-payment', [AdherentController::class, 'confirmPayment']);
     Route::get('/adherents/{id}', [AdherentController::class, 'show']);
     Route::put('/adherents/{id}', [AdherentController::class, 'update']);
 
@@ -166,11 +168,14 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/', [OrderController::class, 'index']);
         Route::patch('{id}/status', [OrderController::class, 'changeStatus']);
         Route::patch('{id}/delivery-details', [OrderController::class, 'updateDeliveryDetails']);
+        Route::post('{id}/confirm-payment', [OrderController::class, 'confirmPayment']);
         Route::post('{id}/resend-resources', [OrderController::class, 'resendResources']);
     });
 
     // Tsedakas
     Route::get('/tsedakas', [TsedakaController::class, 'list']);
+    Route::post('/tsedakas/{id}/confirm', [TsedakaController::class, 'confirm']);
+    Route::post('/tsedakas/{id}/send-confirmation', [TsedakaController::class, 'sendConfirmation'])->middleware('throttle:10,1');
 });
 
 // --------------
@@ -194,6 +199,7 @@ Route::get('/public/galerie/dossiers', [GalerieDossierController::class, 'indexP
 Route::post('/track', [VisitController::class, 'track']);
 
 Route::post('/payments/initiate', [PayementController::class, 'initiate'])->middleware('throttle:30,1');
+Route::post('/payments/confirm-manual', [PayementController::class, 'confirmManual'])->middleware('throttle:20,1');
 Route::get('/payments/verify/{reference}', [PayementController::class, 'verify'])->middleware('throttle:60,1');
 Route::post('/payments/webhook', [PayementController::class, 'webhook'])->middleware('verify.paystack');
 
