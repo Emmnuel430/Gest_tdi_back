@@ -47,6 +47,13 @@ class Adherent extends Authenticatable
             });
     }
 
+    public function pendingTransactions()
+    {
+        return $this->morphMany(Transaction::class, 'transactionable')
+            ->where('status', 'pending')
+            ->latest();
+    }
+
     protected static function booted()
     {
         static::creating(function ($adherent) {

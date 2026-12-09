@@ -93,14 +93,15 @@ class PageController extends Controller
 
                     $cleanHtml = $purifier->purify($subsectionData['content'] ?? '');
 
+                    $subType = $subsectionData['type'] ?? 'classique';
                     $section->subsections()->create([
                         'title' => $subsectionData['title'],
-                        'type' => $subsectionData['type'] ?? 'classique',
+                        'type' => $subType,
                         'content' => $cleanHtml,
                         'date' => ($subsectionData['date'] ?? null) === 'null' || empty($subsectionData['date']) ? null : $subsectionData['date'],
                         'prix' => $subsectionData['prix'] ?? null,
                         'image' => $subImagePath,
-                        'link' => $subsectionData['link'] ?? null,
+                        'link' => Subsection::normalizeResourceLink($subsectionData['link'] ?? null, $subType),
                         'order' => $subsectionData['order'] ?? 1,
                         'publish_at' => $subsectionData['publish_at'] ?? null,
                     ]);
@@ -220,27 +221,30 @@ class PageController extends Controller
 
                     $cleanHtml = $purifier->purify($subsectionData['content'] ?? '');
 
+                    $subType = $subsectionData['type'] ?? 'classique';
+                    $cleanSubLink = Subsection::normalizeResourceLink($subsectionData['link'] ?? null, $subType);
+
                     if ($sub) {
                         $sub->update([
                             'title' => $subsectionData['title'],
-                            'type' => $subsectionData['type'] ?? 'classique',
+                            'type' => $subType,
                             'content' => $cleanHtml,
                             'date' => empty($subsectionData['date']) || $subsectionData['date'] === 'null' ? null : $subsectionData['date'],
                             'prix' => $subsectionData['prix'] ?? null,
                             'image' => $subImagePath,
-                            'link' => $subsectionData['link'] ?? null,
+                            'link' => $cleanSubLink,
                             'order' => $subsectionData['order'] ?? 1,
                             'publish_at' => $subsectionData['publish_at'] ?? null,
                         ]);
                     } else {
                         $sub = $section->subsections()->create([
                             'title' => $subsectionData['title'],
-                            'type' => $subsectionData['type'] ?? 'classique',
+                            'type' => $subType,
                             'content' => $cleanHtml,
                             'date' => empty($subsectionData['date']) || $subsectionData['date'] === 'null' ? null : $subsectionData['date'],
                             'prix' => $subsectionData['prix'] ?? null,
                             'image' => $subImagePath,
-                            'link' => $subsectionData['link'] ?? null,
+                            'link' => $cleanSubLink,
                             'order' => $subsectionData['order'] ?? 1,
                             'publish_at' => $subsectionData['publish_at'] ?? null,
                         ]);

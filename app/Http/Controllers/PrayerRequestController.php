@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Actions\ConfirmManualTransaction;
 use App\Mail\PrayerRequestValidated;
 use App\Models\PrayerRequest;
 use Illuminate\Http\Request;
@@ -41,10 +42,19 @@ class PrayerRequestController extends Controller
      */
     public function validatePrayerRequest(Request $request, $id)
     {
-        return DB::transaction(function () use ($id) {
-            $prayer = PrayerRequest::findOrFail($id);
+        return DB::transaction(function () use ($request, $id) {
+            $prayer = PrayerRequest::with('transactions')->findOrFail($id);
+            $pendingTx = $prayer->transactions->firstWhere('status', 'pending');
 
-            if (! $prayer->is_validated) {
+            if ($pendingTx) {
+                $result = app(ConfirmManualTransaction::class)->execute($pendingTx, $request->user());
+                if (($result['status'] ?? null) === 'error') {
+                    return response()->json([
+                        'success' => false,
+                        'message' => $result['message'] ?? 'Impossible de valider cette demande.',
+                    ], $result['code'] ?? 400);
+                }
+            } elseif (! $prayer->is_validated) {
                 $prayer->is_validated = true;
                 $prayer->save();
 
@@ -61,10 +71,47 @@ class PrayerRequestController extends Controller
 
             return response()->json([
                 'success' => true,
-                'message' => 'Demande de prière validée avec succès.',
-                'data' => $prayer->load('transactions'),
+                'message' => 'Demande de prière validée et email de confirmation envoyé.',
+                'data' => $prayer->fresh(['transactions']),
             ]);
         });
+    }
+
+    /**
+     * Renvoyer manuellement l'email de confirmation d'une demande de prière.
+     */
+    public function sendConfirmation(Request $request, $id)
+    {
+        $request->validate([
+            'email' => 'nullable|email',
+        ]);
+
+        $prayer = PrayerRequest::with('transactions')->findOrFail($id);
+        $targetEmail = $request->email ?: $prayer->email;
+
+        if (! $targetEmail) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Aucune adresse email destinataire disponible.',
+            ], 422);
+        }
+
+        try {
+            Mail::to($targetEmail)->send(new PrayerRequestValidated($prayer));
+        } catch (\Throwable $e) {
+            Log::error("Échec d'envoi du mail de prière #{$prayer->id}: ".$e->getMessage());
+
+            return response()->json([
+                'success' => false,
+                'message' => "Échec d'envoi de l'email : ".$e->getMessage(),
+            ], 500);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => "Email de confirmation envoyé à {$targetEmail}.",
+            'data' => $prayer,
+        ]);
     }
 
     public function destroy($id)

@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Actions\ConfirmManualTransaction;
+use App\Models\Order;
 use App\Models\Transaction;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -33,7 +35,7 @@ class TransactionController extends Controller
     }
 
     /**
-     * CHANGE STATUS (refund ou correction)
+     * CHANGE STATUS (validation Mobile Money, rejet ou remboursement)
      */
     public function changeStatus(Request $request, $id)
     {
@@ -41,22 +43,46 @@ class TransactionController extends Controller
             'status' => 'required|in:success,failed,refunded',
         ]);
 
-        $transaction = Transaction::findOrFail($id);
+        $transaction = Transaction::with('transactionable')->findOrFail($id);
 
-        // Optionnel : empêcher modification si déjà remboursé
         if ($transaction->status === 'refunded') {
             return response()->json([
                 'message' => 'Transaction déjà remboursée',
             ], 400);
         }
 
-        $transaction->update([
-            'status' => $request->status,
-        ]);
+        if ($request->status === 'success' && $transaction->status !== 'success') {
+            $result = app(ConfirmManualTransaction::class)->execute($transaction, $request->user());
+
+            if (($result['status'] ?? null) === 'error') {
+                return response()->json([
+                    'message' => $result['message'] ?? 'Impossible de valider cette transaction.',
+                ], $result['code'] ?? 400);
+            }
+
+            return response()->json([
+                'message' => $result['message'] ?? 'Paiement validé et email client envoyé.',
+                'transaction' => $result['transaction'] ?? $transaction->fresh(),
+            ]);
+        }
+
+        DB::transaction(function () use ($request, $transaction) {
+            $transaction->update([
+                'status' => $request->status,
+            ]);
+
+            if (
+                $request->status === 'failed'
+                && $transaction->transactionable instanceof Order
+                && $transaction->transactionable->status === 'pending'
+            ) {
+                $transaction->transactionable->update(['status' => 'canceled']);
+            }
+        });
 
         return response()->json([
             'message' => 'Statut mis à jour',
-            'transaction' => $transaction,
+            'transaction' => $transaction->fresh(),
         ]);
     }
 
@@ -79,12 +105,17 @@ class TransactionController extends Controller
             'type',
             DB::raw('COUNT(*) as total')
         )
+            ->where('status', 'success')
             ->groupBy('type')
             ->get();
 
+        $monthExpression = DB::getDriverName() === 'sqlite'
+            ? "strftime('%Y-%m', created_at)"
+            : "DATE_FORMAT(created_at, '%Y-%m')";
+
         // Revenus par mois + type
         $revenueOverTime = Transaction::select(
-            DB::raw("DATE_FORMAT(created_at, '%Y-%m') as month"),
+            DB::raw("{$monthExpression} as month"),
             'type',
             DB::raw('SUM(amount) as total')
         )
@@ -104,7 +135,6 @@ class TransactionController extends Controller
             'revenue_by_type' => $revenueByType,
             'count_by_type' => $countByType,
             'revenue_over_time' => $revenueOverTime,
-
             'total_revenue' => $totalRevenue,
         ]);
     }

@@ -32,6 +32,8 @@ class TechnicalDebtNonRegressionTest extends TestCase
      */
     public function test_payment_initiate_rejects_tampered_cart_price_and_accepts_exact_server_price()
     {
+        config(['services.payment.driver' => 'paystack']);
+
         $page = Page::create(['title' => 'Boutique', 'slug' => 'boutique', 'template' => 'boutique']);
         $section = Section::create(['page_id' => $page->id, 'title' => 'Livres', 'order' => 1]);
         $product = Subsection::create([
@@ -87,6 +89,8 @@ class TechnicalDebtNonRegressionTest extends TestCase
      */
     public function test_subscription_initiation_never_sends_password_hash_to_paystack()
     {
+        config(['services.payment.driver' => 'paystack']);
+
         $plan = SubscriptionPlan::create([
             'name' => 'Membre Actif',
             'billing_type' => 'one_time',

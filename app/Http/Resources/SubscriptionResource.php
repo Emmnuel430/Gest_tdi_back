@@ -14,6 +14,10 @@ class SubscriptionResource extends JsonResource
      */
     public function toArray($request): array
     {
+        $pendingTx = $this->relationLoaded('transactions')
+            ? $this->transactions->firstWhere('status', 'pending')
+            : $this->transactions()->where('status', 'pending')->latest()->first();
+
         return [
             'id' => $this->id,
             'status' => $this->status,
@@ -21,6 +25,8 @@ class SubscriptionResource extends JsonResource
             'next_payment_at' => $this->next_payment_at,
             'expires_at' => $this->ends_at,
             'remaining_months' => $this->remaining_months,
+            'has_pending_payment' => (bool) $pendingTx,
+            'pending_payment_reference' => $pendingTx?->reference,
             'plan' => $this->plan ? [
                 'id' => $this->plan->id,
                 'name' => $this->plan->name,

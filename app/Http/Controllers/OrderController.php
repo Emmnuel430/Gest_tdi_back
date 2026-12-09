@@ -175,6 +175,38 @@ class OrderController extends Controller
     }
 
     /**
+     * Valider le paiement Mobile Money d'une commande et déclencher l'envoi de l'email / ressources.
+     */
+    public function confirmPayment(Request $request, $id)
+    {
+        $order = Order::with('transactions')->findOrFail($id);
+        $transaction = $order->transactions()->where('status', 'pending')->latest()->first()
+            ?? $order->transactions()->latest()->first();
+
+        if (! $transaction) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Aucune transaction associée à cette commande.',
+            ], 404);
+        }
+
+        $result = app(\App\Actions\ConfirmManualTransaction::class)->execute($transaction, $request->user());
+
+        if (($result['status'] ?? null) === 'error') {
+            return response()->json([
+                'success' => false,
+                'message' => $result['message'] ?? 'Impossible de valider le paiement.',
+            ], $result['code'] ?? 400);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Paiement confirmé et envoi de l\'email / des ressources déclenché.',
+            'data' => $order->fresh(['transactions']),
+        ]);
+    }
+
+    /**
      * Réexpédier manuellement les ressources numériques par email depuis le backoffice.
      */
     public function resendResources(Request $request, $id)
